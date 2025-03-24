@@ -440,7 +440,8 @@ public class TickerService {
 
 ![image](https://github.com/user-attachments/assets/e634485c-c441-4ff7-966d-5c8a33da0303)
 
-하지만 페이지 이동 시 API로 데이터를 받도록 수정 후 페이지 접근 시 API요청 후 Ticker 데이터를 1.26ms 만에 받은 것을 확인할 수 있습니다.
+페이지 이동 시 API로 데이터를 받도록 수정 후 페이지 접근 시 API요청 후 Ticker 데이터를 1.26ms 만에 받은 것을 확인할 수 있습니다.
+
 ![image](https://github.com/user-attachments/assets/ded80d34-1d2e-4675-91fb-87de58a068dc)
 ![image](https://github.com/user-attachments/assets/ebdb4438-629d-461a-92b3-17f3a4a42ffd)
 
