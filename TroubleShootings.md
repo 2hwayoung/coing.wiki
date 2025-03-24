@@ -1,8 +1,7 @@
 ## 📖 목차
 
 1. [문제 상황1: 배포 후 HTTPS API 연결 실패 이슈](#문제-상황1-배포-후-https-api-연결-실패-이슈)
-
-
+2. [문제 상황2: 코인 관련 페이지 최초 로딩 시 느린 데이터 로딩 속도 이슈](#코인-관련-페이지-최초-로딩-시-느린-데이터-로딩-속도-이슈)
 ---
 
 
@@ -245,3 +244,210 @@ sudo crontab -e
 - [Velog.io AWS Http Https 리다이렉트 (무료)](https://velog.io/@junho5336/AWS-Http-Https-%EB%A6%AC%EB%8B%A4%EC%9D%B4%EB%A0%89%ED%8A%B8-%EB%AC%B4%EB%A3%8C)
 
 ---
+
+# 문제 상황2: **코인 관련 페이지 최초 로딩 시 느린 데이터 로딩 속도 이슈**
+
+### 1. 문제 개요
+
+코인 데이터를 불러오는 페이지 최초 로딩 시 데이터 로딩 속도가 느린 문제가 발생했습니다.
+
+### 2. 원인 분석
+
+**업비트 서버에서 데이터를 받아올 때마다** 스프링 서버에서 해당 데이터를 가공 및 클라이언트에게 웹소켓 형태로 전달하고 있었습니다.
+
+서버
+```java
+public void updateTicker(Ticker ticker) {
+	Market market = marketService.getCachedMarketByCode(ticker.getCode());
+	TickerDto dto = TickerDto.from(ticker, market);
+	tickerCache.put(ticker.getCode(), dto);
+	publish(dto);
+}
+
+public void publish(TickerDto dto) {
+	String market = dto.code();
+	long now = System.currentTimeMillis();
+	long lastSent = lastSentTime.getOrDefault(market, 0L);
+
+	if (now - lastSent >= THROTTLE_INTERVAL_MS) {
+		messagingTemplate.convertAndSend("/sub/coin/ticker/" + market, dto);
+		lastSentTime.put(market, now);
+	}
+}
+```
+
+클라이언트
+```typescript
+export default function Page() {
+  return (
+    <>
+      <WebSocketProvider
+        subscriptions={[{ type: 'ticker' }, { type: 'trade' }, { type: 'orderbook' }]}
+      >
+        <ClientPage />
+      </WebSocketProvider>
+    </>
+  );
+}
+
+export default function ClientPage() {
+  const { tickers, trades, orderbooks } = useWebSocket();
+  ...
+}
+```
+- 업비트에서 받아오는 데이터의 전송 주기가 카테고리(현재가/호가/체결가) 별로 모두 달랐고, 주기가 긴 경우(~14초)도 있고 짧은 경우(~1초)도 있었습니다.
+- 클라이언트에서 페이지 이동 시마다 관련 코인에 대한 구독을 다시 진행합니다. (구독을 진행한 시점 이후부터 데이터를 받아옵니다.)
+- 결과적으로 페이지 최초 접근 시 코인 데이터가 즉시 표출되지 않고 웹소켓에서 전달한 이후에 표출되는 문제가 발생했습니다.
+
+### 3. 해결 및 고민 과정
+
+문제를 해결하기 위해 2가지 방식을 고려했습니다.
+
+1. 웹소켓 데이터 전송 주기 조정
+    - 업비트에서 받아오는 데이터를 캐싱
+    - 캐싱된 데이터를 서버에서 전송하는 주기를 짧게 설정(스케줄링 방식)
+    - 업비트에서 데이터를 받아올 때마다 전송하는 것이 아닌 서버에서 캐싱된 데이터를 더 짧은 주기로 전송
+2. 페이지 최초 접근 시 API 호출
+    - 서버는 업비트에서 받아오는 데이터를 캐싱
+    - 프론트엔드에서 처음 컴포넌트를 마운트할 시 api 요청
+    - 이후 웹소켓으로 데이터를 받아 갱신
+
+**장단점**
+
+1. 웹소켓 데이터 전송 주기 조정
+    
+    장점
+    
+    - 클라이언트 로직을 변경하지 않아도 됨
+    - 별도의 API호출을 하지 않아도 됨
+    
+    단점
+    
+    - 웹소켓 데이터 전송 주기가 빠르면 네트워크 부하 및 메시지 브로커 부담
+2. 페이지 최초 접근 시 API 호출
+    
+    장점
+    
+    - 웹소켓 데이터 전송 주기를 변경하지 않으므로 이로 인한 부하가 커지지 않음
+    
+    단점
+    
+    - 별도로 API호출을 해줘야 함
+
+### 4. 최종 해결책
+
+> 페이지 최초 접근 시 API 호출
+> 
+
+웹소켓 주기를 짧게 하면 지속적으로 서버 부하가 발생하고, 이를 받아서 처리하는 클라이언트도 부하가 증가하지만, API 방식은 일회성 호출이므로 상대적으로 서버 부하도 덜하고 클라이언트의 부하도 덜할 것으로 판단했습니다.
+
+## 코드
+
+**클라이언트 코드**
+```typescript
+export default function Ticker({ market, ticker }: TickerProps) {
+  const isMounted = useRef(false);
+  const [currentTicker, setCurrentTicker] = useState<TickerDto | null>(null);
+
+  // 마운트 시 Ticker 데이터가 없으면 API 요청
+  useEffect(() => {
+    async function fetchTicker() {
+      try {
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/ticker/${market}`);
+
+        if (!response.ok) {
+          throw new Error('Ticker 데이터를 불러오는 중 오류 발생');
+        }
+
+        const data: TickerResponse = await response.json();
+        setCurrentTicker(data.ticker);
+      } catch (err) {
+        console.error('Ticker 데이터를 불러오는 중 오류 발생:', err);
+      } finally {
+        isMounted.current = true;
+      }
+    }
+
+    fetchTicker();
+  }, []);
+
+  // `ticker` 업데이트 감지하여 상태 반영
+  useEffect(() => {
+    if (!isMounted.current) return;
+
+    if (ticker) {
+      setCurrentTicker(ticker);
+    }
+  }, [ticker]);
+  
+  ...
+}
+```
+
+서버 코드
+```java
+@Service
+@RequiredArgsConstructor
+public class TickerService {
+
+	@Value("${upbit.trade.uri}")
+	private String UPBIT_TRADE_URI;
+
+	private final MessageUtil messageUtil;
+	private final MarketService marketService;
+	private final SimpMessageSendingOperations messagingTemplate;
+	private final RestTemplate restTemplate;
+	private final Map<String, TickerDto> tickerCache = new ConcurrentHashMap<>();
+	private final Map<String, Long> lastSentTime = new ConcurrentHashMap<>();
+	private static final long THROTTLE_INTERVAL_MS = 200;
+
+	public TickerDto getTicker(String market) {
+		return Optional.ofNullable(tickerCache.get(market)).orElseThrow(() -> new BusinessException(
+			messageUtil.resolveMessage("ticker.not.found"),
+			HttpStatus.NOT_FOUND));
+	}
+
+	public List<TickerDto> getTickers(List<String> markets) {
+		return tickerCache.entrySet()
+			.stream()
+			.filter(e -> markets.contains(e.getKey()))
+			.map(Map.Entry::getValue)
+			.collect(Collectors.toList());
+	}
+
+	...
+	
+	/**
+	 * WebSocket을 통해 실시간 Ticker 데이터 publish
+	 */
+	public void publish(TickerDto dto) {
+		String market = dto.code();
+		long now = System.currentTimeMillis();
+		long lastSent = lastSentTime.getOrDefault(market, 0L);
+
+		if (now - lastSent >= THROTTLE_INTERVAL_MS) {
+			messagingTemplate.convertAndSend("/sub/coin/ticker/" + market, dto);
+			lastSentTime.put(market, now);
+		}
+	}
+}
+```
+
+### 결과 및 성능 분석
+
+웹소켓으로 데이터를 받아오는 경우, 아래 결과처럼 페이지 접근 시 약 14초 이후 Ticker 데이터를 받은 것을 확인할 수 있습니다.
+
+![image](https://github.com/user-attachments/assets/e634485c-c441-4ff7-966d-5c8a33da0303)
+
+하지만 페이지 이동 시 API로 데이터를 받도록 수정 후 페이지 접근 시 API요청 후 Ticker 데이터를 1.26ms 만에 받은 것을 확인할 수 있습니다.
+![image](https://github.com/user-attachments/assets/ded80d34-1d2e-4675-91fb-87de58a068dc)
+![image](https://github.com/user-attachments/assets/ebdb4438-629d-461a-92b3-17f3a4a42ffd)
+
+|항목|문제 해결 전|문제 해결 후|
+|---|---------|---------|
+|데이터 로딩 속도|~ 약 14초|약 13ms|
+
+### 추가 개선점
+
+- 호가 데이터의 경우, API 방식으로 적용했을 때 응답 시간이 다른 데이터에 비해 느림.
+이에 대한 원인을 파악하고 응답 속도를 개선
