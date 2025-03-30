@@ -344,7 +344,7 @@ export default function ClientPage() {
 
 페이지 최초 접근 시 API 호출을 해서 데이터를 받아오고, 이후 웹소켓으로 받은 데이터로 갱신합니다.
 
-## 코드
+### 5. 코드
 
 **클라이언트 코드**
 ```typescript
@@ -387,7 +387,7 @@ export default function Ticker({ market, ticker }: TickerProps) {
 }
 ```
 
-서버 코드
+**서버 코드**
 ```java
 @Service
 @RequiredArgsConstructor
@@ -436,7 +436,7 @@ public class TickerService {
 }
 ```
 
-### 결과 및 성능 분석
+### 6. 결과 및 성능 분석
 
 웹소켓만으로 데이터를 받아오는 경우, 아래 결과처럼 페이지 접근 시 약 14초 이후 Ticker 데이터를 받은 것을 확인할 수 있습니다.
 
@@ -451,7 +451,7 @@ public class TickerService {
 |---|---------|---------|
 |데이터 로딩 속도|~ 약 14초|약 13ms|
 
-### 추가 개선점
+### 7. 추가 개선점
 
 - 호가 데이터의 경우, API 방식으로 적용했을 때 응답 시간이 다른 데이터에 비해 느림.
 이에 대한 원인을 파악하고 응답 속도를 개선
