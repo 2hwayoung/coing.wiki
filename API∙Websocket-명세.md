@@ -1,5 +1,4 @@
 # API 개요
-### PDF
 [Coing API.pdf](https://github.com/user-attachments/files/19668112/Coing.API.pdf)
 
 ![image](https://github.com/user-attachments/assets/3821f15b-6e3c-4099-8406-c04353f39f2d)
