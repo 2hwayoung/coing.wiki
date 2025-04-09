@@ -99,7 +99,7 @@
 
 ## Push API
 ### /api/push/subscribe
-![image](https://github.com/user-attachments/assets/47bf72bc-6394-4f21-9eb5-3f2e24a1207c)
+![image](https://github.com/user-attachments/assets/11922f87-0138-4f86-b8ec-56fa6c72af9a)
 
 ## News API
 ### /api/news
