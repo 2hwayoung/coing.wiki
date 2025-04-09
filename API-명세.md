@@ -103,4 +103,4 @@
 
 ## News API
 ### /api/news
-![image](https://github.com/user-attachments/assets/a34372d7-2129-4461-84f9-5f37a25e4e5f)### 
+![image](https://github.com/user-attachments/assets/a34372d7-2129-4461-84f9-5f37a25e4e5f)
