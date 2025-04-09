@@ -2,6 +2,7 @@
 
 1. [문제 상황1: 배포 후 HTTPS API 연결 실패 이슈](#문제-상황1-배포-후-https-api-연결-실패-이슈)
 2. [문제 상황2: 코인 관련 페이지 최초 로딩 시 느린 데이터 로딩 속도 이슈](#문제-상황2-코인-관련-페이지-최초-로딩-시-느린-데이터-로딩-속도-이슈)
+3. [문제 상황3: 마켓 데이터 조회 시 성능 저하 이슈](#문제-상황3-마켓-데이터-조회-시-성능-저하-이슈)
 
 ---
 
@@ -455,3 +456,139 @@ public class TickerService {
 
 - 호가 데이터의 경우, API 방식으로 적용했을 때 응답 시간이 다른 데이터에 비해 느림.
 이에 대한 원인을 파악하고 응답 속도를 개선
+
+---
+
+# 문제 상황3: **마켓 데이터 조회 시 성능 저하 이슈**
+
+### 1. 문제 개요
+
+코인 대시보드 페이지에서 마켓 조회 횟수 증가에 따른 성능 저하 문제가 발생했습니다.
+
+### 2. 원인 분석
+
+초기 구현 방식은 DB에서 마켓 목록을 직접 조회하는 방식이었습니다.
+
+```kotlin
+public Page<Market> getAllMarkets(Pageable pageable) {
+	log.info("[Market] Get all market list");
+	return marketRepository.findAll(pageable);
+}
+
+public Page<Market> getAllMarketsByQuote(String type, Pageable pageable) {
+	log.info("[Market] Get all market list by quote currency");
+	return marketRepository.findByCodeStartingWith(type, pageable);
+}
+```
+
+- 사용량 증가에 따라 동일한 쿼리가 자주 호출되어 **DB read 성능 저하 발생**
+
+- 마켓 데이터는 자주 바뀌지 않음에도 불구하고 **매 요청마다 DB를 불필요하게 조회**
+
+### 3. 해결 및 고민 과정
+
+- 마켓 목록은 비교적 정적 데이터이며, 6시간 주기로만 갱신됨
+
+- 마켓 목록은 대시보드 접속, 페이지 변경 등의 경우마다 매우 잦게 요청됨
+
+위 두 가지 사항을 고려할 때 마켓 목록을 매번 DB에서 불러오는 것은 비효율적이라는 결론을 내렸습니다. 따라서 캐싱 계층을 도입하여 데이터베이스 접근 빈도를 줄이는 방안을 검토했습니다.
+
+### 4. 최종 해결책
+
+최종적으로 아래와 같은 구조로 시스템을 개선하였습니다.
+
+- 6시간 간격으로 업비트 API를 호출하여 최신 마켓 데이터 수집
+
+- 수집한 데이터를 DB에 저장함과 동시에 `Map<String, Market>` 형태로 캐싱
+
+- 일반 사용자 요청은 모두 캐시에서 조회하여 필터링 및 페이지네이션 수행
+
+- 캐시가 비어 있거나 API 호출 실패 시에는 DB를 fallback 소스로 활용
+
+### 5. 코드
+
+**MarketService.kt**
+```kotlin
+@Transactional
+@Scheduled(initialDelay = 0, fixedRate = 6 * 60 * 60 * 1000)
+fun updateMarketList() {
+	val markets = fetchAndUpdateCoins()
+	marketCacheService.updateMarketCache(markets)
+}
+
+private fun fetchAndUpdateCoins(): List<Market> {
+	return try {
+		val markets = marketDataPort.fetchMarkets()
+		marketRepository.saveAll(markets)
+		log.info("[Market] Market list updated.")
+		markets
+	} catch (e: Exception) {
+		log.error("[Market] Error updating: ${e.message}. Falling back to DB.")
+		marketRepository.findAll()
+	}
+}
+
+fun getAllMarketsByQuote(
+	principal: CustomUserPrincipal?,
+	type: String,
+	pageable: Pageable
+): Page<MarketResponseDto> {
+	log.info("[Market] Get all market list by quote currency")
+
+	val filtered = getCachedMarketList().filter { it.code.startsWith(type) }
+
+	val bookmarkedMarkets: Set<String> = principal?.let {
+		bookmarkRepository.findByUserIdAndQuote(it.id, type)
+			.map { bookmark -> bookmark.market.code }
+			.toSet()
+	} ?: emptySet()
+
+	val responseList = filtered.map { market ->
+		MarketResponseDto.of(market, bookmarkedMarkets.contains(market.code))
+	}
+
+	return PageUtil.paginate(responseList, pageable)
+}
+
+fun getCachedMarketList(): List<Market> {
+	return marketCacheService.getCachedMarketMap()
+		.values
+		.sortedBy { it.code }
+}
+```
+
+**MarketCacheService.kt**
+```kotlin
+@CachePut(value = ["markets"])
+fun updateMarketCache(markets: List<Market>): Map<String, Market> {
+	log.info("[MarketCacheService] Updating cache with {} markets", markets.size)
+	return markets.associateBy { it.code }
+}
+
+@Cacheable(value = ["markets"])
+fun getCachedMarketMap(): Map<String, Market> {
+	return marketRepository.findAll().associateBy { it.code }
+}
+```
+
+### 6. 결과 및 성능 분석
+
+1. DB 쿼리 수 감소
+
+    - 대시보드 페이지 진입 시 더 이상 `SELECT * FROM market ···` 쿼리가 반복되지 않습니다.
+    - 마켓 관련 API 사용량이 늘어도 서버 성능이 저하되지 않습니다.
+
+2. API 안정성 확보
+
+    - 외부 API 호출 실패 시에도 DB를 통해 복구 가능합니다.
+    - 캐시 미초기화 상태에서도 일정 수준의 데이터를 보장합니다.
+
+### 7. 추가 개선점
+
+- 캐시 저장소 변경
+
+    - 현재 `Caffeine Cache`를 사용 중이기 때문에, 수평 확장 환경에서도 일관성을 유지하기 위해 `Redis` 등 외부 캐시로의 전환을 고려할 수 있습니다.
+
+- 캐싱 구조 변경
+
+    - 기존의 `code`를 key로 하는 `Map<String, Market>` 형태가 아닌 `quote`를 key로 하는 `Map<String, List<Market>> 형태로 재구성 시, 필터링 효율이 증가할 수 있습니다.
