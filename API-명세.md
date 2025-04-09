@@ -104,3 +104,54 @@
 ## News API
 ### /api/news
 ![image](https://github.com/user-attachments/assets/a34372d7-2129-4461-84f9-5f37a25e4e5f)
+
+---
+
+# Websocket 명세
+
+## Websocket Connection
+
+- **Endpoint**: `/websocket`
+- **Protocol**: STOMP over WebSocket
+- **CORS**: 모든 Origin() 허용
+- **Connection URL**
+    
+    ```bash
+    ws://localhost/websocket # local
+    wss://coing.store/websocket # public
+    ```
+    
+
+## WebSocket Message Send Endpoint (Client to Server)
+
+### Chat
+
+- **/app/chat/{market}**
+- 특정 마켓(market 코드)에 대한 채팅 메시지를 서버로 전송
+- ex) `/app/chat/BTC-KRW`
+
+## WebSocket Message Send Endpoint (Server to Client)
+
+### Chat
+
+- **/sub/coin/chat/{market}**
+- 해당 마켓에 대한 실시간 채팅 메시지를 수신
+- ex) `/sub/coin/chat/BTC-KRW`
+
+### Trade
+
+- **/sub/coin/trade/{code}**
+- 특정 코인의 실시간 체결 데이터 수신
+- ex) `/sub/coin/trade/BTC-KRW`
+
+### Orderbook
+
+- **/sub/coin/orderbook/{code}**
+- 특정 코인의 실시간 호가창 데이터 수신
+- ex) `/sub/coin/orderbook/BTC-KRW`
+
+### Ticker
+
+- **/sub/coin/ticker/{code}**
+- 특정 코인의 실시간 시세 정보 수신
+- ex) `/sub/coin/ticker/BTC-KRW`
