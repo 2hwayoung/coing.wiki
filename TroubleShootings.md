@@ -4,6 +4,7 @@
 2. [문제 상황2: 코인 관련 페이지 최초 로딩 시 느린 데이터 로딩 속도 이슈](#문제-상황2-코인-관련-페이지-최초-로딩-시-느린-데이터-로딩-속도-이슈)
 3. [문제 상황3: 마켓 데이터 조회 시 성능 저하 이슈](#문제-상황3-마켓-데이터-조회-시-성능-저하-이슈)
 4. [문제 상황4: 회원 가입 요청 시 응답 지연 이슈](#문제-상황4-회원-가입-요청-시-응답-지연-이슈)
+5. [문제 상황5: Vercel 배포 환경 TypeScript 타입 검사 이슈](#문제-상황5-Vercel-배포-환경-TypeScript-타입-검사-이슈)
 
 ---
 
@@ -732,3 +733,150 @@ public static String createEmailVerificationToken(String secretKey, UUID userId)
   추후에는 이메일 발송을 이벤트 큐 기반 구조로 변경 고려 (ex. Kafka, RabbitMQ 등)
 
 ---
+
+# 문제 상황5: **Vercel 배포 환경 TypeScript 타입 검사 이슈**
+
+## 1. 문제 개요
+
+### ❗ 문제 상황  
+Vercel로 애플리케이션을 배포할 때, TypeScript의 엄격한 타입 검사로 인해 API 응답에서 `data`가 `undefined`일 가능성을 경고하는 에러가 발생함.  
+구체적으로, **34번째 줄의 `data.detail!` 접근 부분**에서 문제가 발생.
+
+---
+
+## 2. 원인 분석
+
+- **타입 안전성 강화**  
+  Vercel 환경은 개발 빌드보다 **더 엄격한 타입 검사 및 런타임 검증**을 수행함.
+
+- **API 응답 불확실성**  
+  `data` 혹은 `data.detail`이 항상 존재한다고 보장할 수 없기 때문에 TypeScript는 이를 `undefined`로 판단 가능.
+
+- **비검증된 non-null 단언(`!`) 사용**  
+  `data.detail!`처럼 강제로 단언할 경우, 런타임에서 `undefined`에 접근하는 예외 발생 가능성 존재.
+
+---
+
+## 3. 해결 및 고민 과정
+
+### 🔍 문제 인식  
+Vercel 빌드 시 `data is possibly undefined` 타입 에러 발생 확인.
+
+### 🔧 기존 접근  
+`data`가 항상 있다고 가정하고 `data.detail!`로 직접 접근.
+
+### 💡 대안 검토
+
+- **조건문 사용**
+  ```ts
+  if (data && data.detail) {
+    // 접근
+  }
+  ```
+
+- **옵셔널 체이닝 사용**
+  ```ts
+  data?.detail
+  ```
+
+### ✅ 선택한 해결책  
+조건문 또는 옵셔널 체이닝을 통해 값 존재 여부 확인 후 `JSON.parse` 실행 → **타입 에러 해소 + 런타임 안정성 확보**
+
+---
+
+## 4. 최종 해결책
+
+API 응답값이 항상 정의되지 않을 수 있으므로, 존재 여부를 확인한 뒤 안전하게 처리하도록 수정함.  
+**조건문 사용 방식**을 선택
+
+---
+
+## 5. 코드 예시
+
+### ✅ 조건문을 활용한 해결 방식
+
+```ts
+export async function refreshTokens(request: NextRequest) {
+  try {
+    const response = await client.POST('/api/auth/refresh', {
+      headers: {
+        cookie: request.headers.get('cookie') ?? '',
+      },
+    });
+
+    if (response.error) {
+      return { ok: false, data: null };
+    }
+
+    const data = response.data;
+    const setCookieHeaders = response.response.headers.getSetCookie();
+
+    let newAccessToken = null;
+    if (data && data.detail) {
+      try {
+        const parsedData = JSON.parse(data.detail);
+        newAccessToken = parsedData.accessToken;
+      } catch (error) {
+        console.error('JSON 파싱 오류:', error);
+      }
+    } else {
+      console.error('data 혹은 data.detail이 정의되어 있지 않습니다.');
+    }
+
+    return {
+      ok: true,
+      data: {
+        newAccessToken,
+        setCookieHeaders,
+      },
+    };
+  } catch (err) {
+    console.error('refreshTokens error:', err);
+    return { ok: false, data: null };
+  }
+}
+```
+
+### ✅ 옵셔널 체이닝 + 기본값 사용 예시
+
+```ts
+let newAccessToken = null;
+try {
+  const parsedData = JSON.parse(data?.detail ?? '{}');
+  newAccessToken = parsedData.accessToken;
+} catch (error) {
+  console.error('JSON 파싱 오류:', error);
+}
+```
+
+---
+
+## 6. 결과 및 성능 분석
+
+- ✅ **에러 해결**  
+  TypeScript의 `'data is possibly undefined'` 경고 해소.
+
+- ✅ **안정성 확보**  
+  `undefined` 응답 시도에도 안전하게 처리되어 런타임 오류 발생 위험 최소화.
+
+- ✅ **성능 영향 없음**  
+  조건문 및 옵셔널 체이닝은 성능에 거의 영향을 주지 않음.
+
+---
+
+## 7. 추가 개선점
+
+- 🧾 **명시적 타입 선언**  
+  API 응답 구조를 `interface` 등으로 명시하여 사전 에러 예방.
+
+- 📋 **에러 핸들링 강화**  
+  비정상 응답 대응 로깅 또는 사용자 피드백 로직 도입.
+
+- 🧪 **테스트 케이스 작성**  
+  다양한 응답 케이스를 커버하는 단위 테스트 작성 → 안정성 확보.
+
+- ⚙️ **환경 설정 점검**  
+  `tsconfig.json` 등의 타입 검사 설정을 로컬/배포 환경에서 일관되게 유지.
+
+---
+
