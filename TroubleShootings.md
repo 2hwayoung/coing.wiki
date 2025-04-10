@@ -3,6 +3,7 @@
 1. [문제 상황1: 배포 후 HTTPS API 연결 실패 이슈](#문제-상황1-배포-후-https-api-연결-실패-이슈)
 2. [문제 상황2: 코인 관련 페이지 최초 로딩 시 느린 데이터 로딩 속도 이슈](#문제-상황2-코인-관련-페이지-최초-로딩-시-느린-데이터-로딩-속도-이슈)
 3. [문제 상황3: 마켓 데이터 조회 시 성능 저하 이슈](#문제-상황3-마켓-데이터-조회-시-성능-저하-이슈)
+4. [문제 상황4: 회원 가입 요청 시 응답 지연 이슈](#문제-상황4-회원-가입-요청-시-응답-지연-이슈)
 
 ---
 
@@ -592,3 +593,142 @@ fun getCachedMarketMap(): Map<String, Market> {
 - 캐싱 구조 변경
 
     - 기존의 `code`를 key로 하는 `Map<String, Market>` 형태가 아닌 `quote`를 key로 하는 `Map<String, List<Market>> 형태로 재구성 시, 필터링 효율이 증가할 수 있습니다.
+---
+# 문제 상황4: **회원 가입 요청 시 응답 지연 이슈**
+
+## 1. 문제 개요
+
+### 🔎 문제 상황  
+회원 가입 요청 시, 인증 이메일을 전송하는 과정이 **동기적으로 처리**되어, 이메일 발송이 완료될 때까지 회원 가입 응답이 지연되고 있음.  
+이로 인해 **사용자 경험 저하 및 서버 응답 시간 증가** 발생.
+
+---
+
+## 2. 원인 분석
+
+- **동기 처리로 인한 지연**  
+  회원 가입 로직 내에서 이메일 전송이 동기 실행 → 완료 시까지 대기 필요.
+
+- **외부 메일 서버 의존성**  
+  SMTP 서버와의 통신으로 인해 네트워크 지연 시 전체 응답 지연.
+
+- **트랜잭션 결합**  
+  회원가입과 이메일 전송이 하나의 트랜잭션에 묶여 있어, 하나가 지연되면 전체 응답이 지연됨.
+
+---
+
+## 3. 해결 및 고민 과정
+
+- **비동기 처리 전환 고민**  
+  이메일 발송을 백그라운드에서 처리하여, 회원 가입 로직을 빠르게 마무리하는 방향 검토.
+
+- **@Async 애노테이션 활용**  
+  Spring의 `@Async`를 이용해 이메일 전송을 별도 스레드로 분리.
+
+- **트랜잭션 분리 고민**  
+  이메일 전송 실패 시에도 회원가입이 영향을 받지 않도록 분리 설계.
+
+- **설정 및 테스트 진행**  
+  `@EnableAsync` 설정 추가, 커스터마이즈된 Executor 설정도 테스트함.
+
+---
+
+## 4. 최종 해결책
+
+- **비동기 이메일 전송 구현**  
+  회원 가입 응답과 동시에 인증 이메일은 백그라운드에서 전송.
+
+- **트랜잭션 분리**  
+  회원 가입(DB 저장)과 이메일 전송은 별도 트랜잭션으로 처리 → 이메일 실패 시에도 가입은 정상 처리.
+
+- **설정 반영**  
+  `@EnableAsync`를 통해 `@Async` 애노테이션이 정상 동작하도록 설정.
+
+---
+
+## 5. 코드 예시
+
+### ✅ Async 설정
+
+```java
+// AsyncConfig.java
+@Configuration
+@EnableAsync
+public class AsyncConfig {
+    // 필요 시 Executor 커스터마이징
+}
+```
+
+### ✅ 이메일 서비스 (비동기 처리)
+
+```java
+@Async
+@Transactional
+public void sendVerificationEmail(User user) {
+    String token = Ut.AuthTokenUtil.createEmailVerificationToken(jwtSecretKey, user.getId());
+    try {
+        emailSenderService.sendEmailVerificationMessage(user.getEmail(), token);
+        log.info("인증 이메일 전송 성공: {}", user.getEmail());
+    } catch (Exception e) {
+        log.error("인증 이메일 전송 에러: {}", user.getEmail(), e);
+        throw new BusinessException(...);
+    }
+}
+```
+
+### ✅ 이메일 발송 서비스
+
+```java
+public void sendEmailVerificationMessage(String recipientEmail, String token) throws MessagingException {
+    MimeMessage message = createEmailVerificationMail(recipientEmail, token);
+    try {
+        javaMailSender.send(message);
+        log.info("인증 이메일 전송 성공: {}", recipientEmail);
+    } catch (MailException e) {
+        log.error("인증 이메일 전송 에러: {}", recipientEmail, e);
+        throw new BusinessException(...);
+    }
+}
+```
+
+### ✅ 토큰 유틸 클래스
+
+```java
+public static String createEmailVerificationToken(String secretKey, UUID userId) {
+    Map<String, Object> claims = new HashMap<>();
+    claims.put("id", userId.toString());
+    int expireSeconds = 600; // 10분
+    return Ut.Jwt.createToken(secretKey, expireSeconds, claims);
+}
+```
+
+---
+
+## 6. 결과 및 성능 분석
+
+- ✅ **회원 가입 응답 개선**  
+  이메일 전송을 기다리지 않아 응답 속도 향상
+
+- ✅ **사용자 경험 향상**  
+  비밀번호 재설정 요청 시에도 빠른 피드백 제공
+
+- ✅ **트랜잭션 안정성 확보**  
+  `@Transactional`로 데이터 무결성을 보장하며, 실패 시 적절한 예외 처리 가능
+
+---
+
+## 7. 추가 개선점
+
+- 🔁 **재시도 로직 구현**  
+  메일 발송 실패 시 일정 횟수 재시도하여 안정성 확보
+
+- 📈 **모니터링 및 로깅 강화**  
+  비동기 작업 상태, 메일 전송 성공/실패 건수를 추적 가능하게
+
+- 🔐 **보안 강화**  
+  토큰의 만료 시간, 클레임 설계, 비밀키 보관 정책 재검토
+
+- 📨 **이벤트 기반 아키텍처 고려**  
+  추후에는 이메일 발송을 이벤트 큐 기반 구조로 변경 고려 (ex. Kafka, RabbitMQ 등)
+
+---
