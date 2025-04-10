@@ -114,15 +114,19 @@
 
 ---
 
-## 3. 서비스 전체 구조 (System Architecture) // 수정 필요
+## 3. 서비스 전체 구조 (System Architecture)
 
+- 배포 환경: AWS EC2, Nginx, Vercel
+- 프로젝트 관리: Docker, AWS ECR
+- CI/CD: Github Actions
+- 환경변수: Doppler
 - 프론트엔드: Web (Next.js + TypeScript)
 - 백엔드: Kotlin (Spring Boot + Kotlin DSL)
-- 통신: REST API + WebSocket (실시간 시세)
-- 데이터베이스: AWS RDS (MySQL), FireBase(?)
+- 통신: REST API + WebSocket (채팅, 실시간 코인 정보)
+- 데이터베이스: AWS RDS (MySQL)
 - 인증/보안: Spring Security, JWT
 
-![image](https://github.com/user-attachments/assets/9b860af3-a4e4-40b5-9067-ac9e8852c6fa)
+![image](https://github.com/user-attachments/assets/2b022638-8908-4742-a778-1b803469edcb)
 
 ---
 
